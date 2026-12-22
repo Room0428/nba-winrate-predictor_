@@ -1,6 +1,7 @@
 import base64
 import html as html_lib
 import math
+from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -18,19 +19,100 @@ st.set_page_config(
 # Data
 # ---------------------------------------------------------------------------
 
-# Example data — replace with the model output from the other team members.
-DATA = {
-    "Team": [
-        "Boston Celtics",
-        "Los Angeles Lakers",
-        "Golden State Warriors",
-        "Denver Nuggets",
-    ],
-    "Actual Win Rate": [0.72, 0.65, 0.68, 0.70],
-    "Predicted Win Rate": [0.68, 0.63, 0.71, 0.67],
-}
-SEASONS = ["2024-25", "2023-24", "2022-23"]
-DATA_BADGE = "Illustrative data"
+DATA_FILE = Path(__file__).resolve().parent / "team_data.csv"
+
+# Final model output: 2024-25 is the training season, 2025-26 is the unseen
+# test season. The test season is presented first and is the default.
+SEASONS = ["2025-26", "2024-25"]
+SEASON_SPLIT = {"2024-25": "Training", "2025-26": "Test"}
+DEFAULT_TEAM = "Boston Celtics"
+
+# These are the final fitted coefficients from C's Java least-squares model.
+# Each feature's contribution to a prediction is beta * z, where z is the
+# standardized feature value. Keeping the feature order here mirrors X.
+MODEL_FEATURES = [
+    {
+        "raw_key": "eFG",
+        "z_key": "z_eFG",
+        "label": "eFG%",
+        "meaning": "Effective Field Goal Percentage",
+        "beta": 0.0775692529230344,
+        "mean": 0.5430333333333334,
+        "std": 0.019705301035226254,
+        "raw_scale": 100.0,
+    },
+    {
+        "raw_key": "TOV",
+        "z_key": "z_TOV",
+        "label": "TOV%",
+        "meaning": "Turnover Rate",
+        "beta": -0.04156852839174385,
+        "mean": 12.636666666666667,
+        "std": 0.909022674206877,
+        "raw_scale": 1.0,
+    },
+    {
+        "raw_key": "ORB",
+        "z_key": "z_ORB",
+        "label": "ORB%",
+        "meaning": "Offensive Rebound Percentage",
+        "beta": 0.028679273397664008,
+        "mean": 25.17,
+        "std": 2.4804771046447227,
+        "raw_scale": 1.0,
+    },
+    {
+        "raw_key": "FTr",
+        "z_key": "z_FTr",
+        "label": "FTr",
+        "meaning": "Free Throw Rate",
+        "beta": 0.013420597135162414,
+        "mean": 0.18950000000000003,
+        "std": 0.010788110739760388,
+        "raw_scale": 100.0,
+    },
+    {
+        "raw_key": "OeFG",
+        "z_key": "z_OeFG",
+        "label": "Opp eFG%",
+        "meaning": "Opponent Effective Field Goal Percentage",
+        "beta": -0.060197605099623686,
+        "mean": 0.5429999999999999,
+        "std": 0.012369316876852979,
+        "raw_scale": 100.0,
+    },
+    {
+        "raw_key": "OTOV",
+        "z_key": "z_OTOV",
+        "label": "Opp TOV%",
+        "meaning": "Opponent Turnover Rate",
+        "beta": 0.037652883062928966,
+        "mean": 12.666666666666664,
+        "std": 1.18133634311129,
+        "raw_scale": 1.0,
+    },
+    {
+        "raw_key": "OppORB",
+        "z_key": "z_OppORB",
+        "label": "Opp ORB%",
+        "meaning": "Opponent Offensive Rebound Percentage",
+        "beta": -0.016492097334302895,
+        "mean": 25.203333333333333,
+        "std": 1.4750103577790752,
+        "raw_scale": 1.0,
+    },
+    {
+        "raw_key": "OFTr",
+        "z_key": "z_OFTr",
+        "label": "Opp FTr",
+        "meaning": "Opponent Free Throw Rate",
+        "beta": -0.007324148560710205,
+        "mean": 0.18963333333333335,
+        "std": 0.01770589983279271,
+        "raw_scale": 100.0,
+    },
+]
+INTERCEPT_BETA = 0.5000000000000004
 
 # Team abbreviations and colors for a league-ready team badge.
 TEAM_META = {
@@ -47,6 +129,7 @@ TEAM_META = {
     "Houston Rockets": {"abbr": "HOU", "c1": "#CE1141", "c2": "#111111"},
     "Indiana Pacers": {"abbr": "IND", "c1": "#002D62", "c2": "#FDBB30"},
     "LA Clippers": {"abbr": "LAC", "c1": "#C8102E", "c2": "#1D428A"},
+    "Los Angeles Clippers": {"abbr": "LAC", "c1": "#C8102E", "c2": "#1D428A"},
     "Los Angeles Lakers": {"abbr": "LAL", "c1": "#552583", "c2": "#FDB927"},
     "Memphis Grizzlies": {"abbr": "MEM", "c1": "#5D76A9", "c2": "#12173F"},
     "Miami Heat": {"abbr": "MIA", "c1": "#98002E", "c2": "#F9A01B"},
@@ -78,12 +161,6 @@ def team_meta(name: str) -> dict:
     }
 
 
-def as_rate(value) -> float:
-    """Accept 0.72 or 72 and store the rate as a fraction."""
-    value = float(value)
-    return value / 100.0 if value > 1 else value
-
-
 def signed_pp(value: float, decimals: int = 1) -> str:
     """Format a fraction as signed percentage points."""
     if abs(value) < 0.00005:
@@ -97,22 +174,54 @@ def bias_direction(value: float) -> str:
     return "Overpredicted" if value > 0 else "Underpredicted"
 
 
-df = pd.DataFrame(DATA)
-for rate_column in ("Actual Win Rate", "Predicted Win Rate"):
-    df[rate_column] = df[rate_column].map(as_rate)
+def feature_raw_display(row, feature: dict) -> str:
+    value = float(row[feature["raw_key"]]) * feature["raw_scale"]
+    return f"{value:.1f}%"
 
-df["Prediction Error"] = (
-    df["Actual Win Rate"] - df["Predicted Win Rate"]
+
+if not DATA_FILE.exists():
+    st.error(
+        "缺少 team_data.csv。请把 C 的最终模型结果文件放到 app.py 同一个目录。"
+    )
+    st.stop()
+
+all_data = pd.read_csv(DATA_FILE)
+required_columns = {
+    "Season",
+    "Split",
+    "Team",
+    "ActualWinRate",
+    "PredictedWinRate",
+    *{feature["raw_key"] for feature in MODEL_FEATURES},
+    *{feature["z_key"] for feature in MODEL_FEATURES},
+}
+missing_columns = sorted(required_columns - set(all_data.columns))
+if missing_columns:
+    st.error("team_data.csv 缺少字段：" + ", ".join(missing_columns))
+    st.stop()
+
+all_data = all_data.rename(
+    columns={
+        "ActualWinRate": "Actual Win Rate",
+        "PredictedWinRate": "Predicted Win Rate",
+    }
+)
+all_data["Split"] = all_data["Split"].map(
+    {"train": "Training", "test": "Test"}
+).fillna(all_data["Split"])
+all_data["Prediction Error"] = (
+    all_data["Actual Win Rate"] - all_data["Predicted Win Rate"]
 ).abs()
 # Signed bias: positive means the model overpredicted; negative means it
 # underpredicted. The website displays both the magnitude and the direction.
-df["Prediction Bias"] = df["Predicted Win Rate"] - df["Actual Win Rate"]
-df["Abbr"] = df["Team"].map(lambda name: team_meta(name)["abbr"])
-
-ranked_df = (
-    df.sort_values(["Predicted Win Rate", "Team"], ascending=[False, True])
-    .reset_index(drop=True)
+all_data["Prediction Bias"] = (
+    all_data["Predicted Win Rate"] - all_data["Actual Win Rate"]
 )
+all_data["Abbr"] = all_data["Team"].map(lambda name: team_meta(name)["abbr"])
+
+TEAM_OPTIONS = sorted(all_data["Team"].unique())
+if DEFAULT_TEAM not in TEAM_OPTIONS:
+    DEFAULT_TEAM = TEAM_OPTIONS[0]
 
 # ---------------------------------------------------------------------------
 # Global styling
@@ -169,6 +278,7 @@ GLOBAL_CSS = r"""
   /* ---------- Section cards ---------- */
   .st-key-control-panel,
   .st-key-compare-panel,
+  .st-key-model-panel,
   .st-key-league-panel,
   .st-key-ranking-panel {
     border: 1px solid var(--line) !important;
@@ -179,6 +289,7 @@ GLOBAL_CSS = r"""
   }
 
   .st-key-compare-panel { padding: 1.05rem 1.2rem !important; }
+  .st-key-model-panel { padding: 1.05rem 1.2rem 0.8rem !important; }
   .st-key-league-panel { padding-bottom: 0.65rem !important; }
   .st-key-ranking-panel { padding-top: 1.05rem !important; }
 
@@ -619,11 +730,197 @@ GLOBAL_CSS = r"""
     margin-top: 0.1rem;
   }
 
+  /* ---------- Inside the Model ---------- */
+  .model-eq-shell {
+    position: relative;
+    overflow: hidden;
+    padding: 19px 21px 16px;
+    margin-bottom: 0.55rem;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 20px;
+    background:
+      radial-gradient(560px 240px at 94% 0%, rgba(47, 111, 237, 0.44), transparent 70%),
+      radial-gradient(380px 220px at 0% 100%, rgba(14, 110, 90, 0.22), transparent 70%),
+      linear-gradient(125deg, #07162B 0%, #0B203A 58%, #0D2949 100%);
+    color: #E8F1FF;
+  }
+
+  .model-eq-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+
+  .model-eq-kicker {
+    color: #86A9D6;
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .model-eq-team {
+    margin-top: 5px;
+    color: #F8FBFF;
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-size: 1.12rem;
+    font-weight: 700;
+  }
+
+  .model-eq-output {
+    text-align: right;
+  }
+
+  .model-eq-output span {
+    display: block;
+    color: #86A9D6;
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .model-eq-output strong {
+    display: block;
+    margin-top: 4px;
+    color: #8FC0FF;
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-size: 2rem;
+    font-weight: 800;
+    line-height: 1;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .model-eq-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-top: 12px;
+  }
+
+  .model-eq-chip {
+    padding: 5px 9px;
+    border: 1px solid rgba(170, 201, 244, 0.22);
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.04);
+    color: #BCD0EC;
+    font-size: 0.66rem;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+
+  .model-eq-formula {
+    margin-top: 15px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(201, 221, 248, 0.12);
+    color: #C7D9F1;
+    font-family: "Cascadia Code", "Consolas", "SFMono-Regular", monospace;
+    font-size: 0.82rem;
+    line-height: 1.9;
+    letter-spacing: -0.015em;
+    word-break: break-word;
+  }
+
+  .eq-line { display: block; }
+  .eq-indent { padding-left: 2.8em; }
+
+  .model-eq-formula .eq-sign { color: #7896BC; }
+  .model-eq-formula .eq-coef { color: #8FC0FF; }
+  .model-eq-formula .eq-z { color: #D8E7FB; }
+  .model-eq-formula .eq-result { color: #7BE3B5; font-weight: 800; }
+  .model-eq-formula .eq-term { white-space: nowrap; }
+
+  .model-eq-bottom {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 18px;
+    margin-top: 13px;
+    color: #9AB6D8;
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+
+  .model-eq-bottom b {
+    margin-left: 5px;
+    color: #F8FBFF;
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-size: 0.9rem;
+    font-weight: 800;
+  }
+
+  .model-eq-bottom .lift b { color: #7BE3B5; }
+  .model-eq-bottom .predicted b { color: #8FC0FF; }
+
+  .model-chart-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin: 8px 2px 0;
+  }
+
+  .model-chart-kicker {
+    color: #8A9BB0;
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .model-chart-title {
+    margin-top: 2px;
+    color: #162B46;
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-size: 1.06rem;
+    font-weight: 700;
+  }
+
+  .model-legend {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    color: #7A8BA0;
+    font-size: 0.68rem;
+    font-weight: 600;
+  }
+
+  .model-legend i {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 5px;
+    border-radius: 50%;
+  }
+
+  .model-legend .pos { background: #0E9F6E; }
+  .model-legend .neg { background: #E07A15; }
+
+  .model-note {
+    margin: 1px 2px 0;
+    color: #8C9CAF;
+    font-size: 0.69rem;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
+  .st-key-model-panel [data-testid="stPlotlyChart"] {
+    margin-top: 0;
+  }
+
   /* ---------- Ranking ---------- */
   .table-scroll {
     width: 100%;
+    max-height: 610px;
     overflow-x: auto;
+    overflow-y: auto;
     border-radius: 16px;
+    scrollbar-width: thin;
+    scrollbar-color: #C6D5E8 transparent;
   }
 
   .rank-table {
@@ -635,8 +932,12 @@ GLOBAL_CSS = r"""
   }
 
   .rank-table thead th {
+    position: sticky;
+    top: 0;
+    z-index: 2;
     padding: 7px 12px 11px;
     border-bottom: 1px solid #E5EDF7;
+    background: #FFFFFF;
     color: #8494A8;
     font-size: 0.66rem;
     font-weight: 800;
@@ -811,11 +1112,25 @@ GLOBAL_CSS = r"""
 
     .st-key-control-panel,
     .st-key-compare-panel,
+    .st-key-model-panel,
     .st-key-league-panel,
     .st-key-ranking-panel {
       border-radius: 22px !important;
       padding: 1rem 0.95rem !important;
     }
+
+    .table-scroll { max-height: 455px; }
+    .model-eq-shell {
+      padding: 15px 15px 14px;
+      border-radius: 18px;
+    }
+    .model-eq-team { font-size: 1rem; }
+    .model-eq-formula {
+      font-size: 0.69rem;
+      line-height: 1.8;
+    }
+    .eq-indent { padding-left: 1.1em; }
+    .model-eq-bottom { gap: 10px; }
 
     .st-key-control-panel [data-testid="stHorizontalBlock"] {
       gap: 0.35rem !important;
@@ -929,13 +1244,13 @@ HERO_HTML = """
     </div>
     <h1>NBA <span>WinRate</span> Predictor</h1>
     <p class="hero-lede">
-      Matrix-Based Basketball Analytics — turning season statistics into a
-      clear win-rate forecast.
+      Matrix-Based Basketball Analytics — eight standardized team indicators,
+      trained on 2024–25 and tested on the unseen 2025–26 season.
     </p>
     <div class="hero-tags">
       <span class="hero-tag"><i class="tag-dot green"></i>Matrix model</span>
-      <span class="hero-tag"><i class="tag-dot blue"></i>Interactive rings</span>
-      <span class="hero-tag"><i class="tag-dot amber"></i>Season view</span>
+      <span class="hero-tag"><i class="tag-dot blue"></i>30-team league</span>
+      <span class="hero-tag"><i class="tag-dot amber"></i>2025–26 test</span>
     </div>
   </div>
 
@@ -958,6 +1273,7 @@ HERO_HTML = """
 def team_banner(team: str, season: str, selected, projected_rank: int) -> str:
     meta = team_meta(team)
     bias = float(selected["Prediction Bias"])
+    split_label = str(selected["Split"])
     season_display = season.replace("-", "–")
     if abs(bias) < 0.00005:
         bias_title = "Exact match"
@@ -975,9 +1291,9 @@ def team_banner(team: str, season: str, selected, projected_rank: int) -> str:
             <div class="team-kicker">Selected franchise</div>
             <h2 class="team-name">{html_lib.escape(team)}</h2>
             <div class="team-meta">
-              <span>{html_lib.escape(season_display)} season</span>
+              <span>{html_lib.escape(season_display)} {html_lib.escape(split_label.lower())} season</span>
               <span class="meta-dot"></span>
-              <span>{html_lib.escape(DATA_BADGE)}</span>
+              <span>{html_lib.escape(split_label)} results</span>
             </div>
           </div>
         </div>
@@ -1001,8 +1317,13 @@ def league_stats_html(league: pd.DataFrame) -> str:
     mae = float(league["Prediction Error"].mean())
     rmse = math.sqrt(float((league["Prediction Error"] ** 2).mean()))
     mean_bias = float(league["Prediction Bias"].mean())
-    closest = league.loc[league["Prediction Error"].idxmin()]
-    closest_abbr = html_lib.escape(team_meta(closest["Team"])["abbr"])
+    ss_res = float(
+        ((league["Actual Win Rate"] - league["Predicted Win Rate"]) ** 2).sum()
+    )
+    ss_tot = float(
+        ((league["Actual Win Rate"] - league["Actual Win Rate"].mean()) ** 2).sum()
+    )
+    r2 = 1 - ss_res / ss_tot if ss_tot > 0 else float("nan")
 
     return f"""
       <div class="league-stats">
@@ -1017,14 +1338,14 @@ def league_stats_html(league: pd.DataFrame) -> str:
           <em>Root mean squared error</em>
         </div>
         <div class="league-stat">
+          <span class="stat-label">R²</span>
+          <strong>{r2:.1%}</strong>
+          <em>Explained variation</em>
+        </div>
+        <div class="league-stat">
           <span class="stat-label">Mean bias</span>
           <strong>{signed_pp(mean_bias)}</strong>
           <em>Predicted − actual</em>
-        </div>
-        <div class="league-stat">
-          <span class="stat-label">Closest fit</span>
-          <strong>{closest_abbr} · {closest['Prediction Error']:.1%}</strong>
-          <em>Lowest absolute error</em>
         </div>
       </div>
     """
@@ -1096,10 +1417,196 @@ def ranking_html(league: pd.DataFrame, selected_team: str) -> str:
         </table>
       </div>
       <p class="ranking-note">
-        Teams are ordered by predicted win rate. Error is |Predicted − Actual|;
-        ↓ means the model underpredicted and ↑ means it overpredicted.
+        Showing all 30 teams — scroll the table to see more. Teams are ordered
+        by predicted win rate. Error is |Predicted − Actual|; ↓ means the model
+        underpredicted and ↑ means it overpredicted.
       </p>
     """
+
+
+def model_components(selected):
+    """Return one contribution breakdown for the selected team."""
+    components = []
+    for feature in MODEL_FEATURES:
+        z_value = float(selected[feature["z_key"]])
+        beta = float(feature["beta"])
+        components.append(
+            {
+                "feature": feature,
+                "raw": feature_raw_display(selected, feature),
+                "z": z_value,
+                "beta": beta,
+                "contribution": beta * z_value,
+            }
+        )
+
+    prediction = INTERCEPT_BETA + sum(
+        item["contribution"] for item in components
+    )
+    return components, prediction
+
+
+def model_formula_html(selected, team: str, season: str) -> str:
+    components, prediction = model_components(selected)
+    lift = prediction - INTERCEPT_BETA
+    split_label = str(selected["Split"])
+    season_display = season.replace("-", "–")
+
+    terms = []
+    for item in components:
+        sign = "+" if item["beta"] >= 0 else "−"
+        terms.append(
+            '<span class="eq-term">'
+            f'<span class="eq-sign">{sign}</span> '
+            f'<span class="eq-coef">{abs(item["beta"]):.4f}</span> '
+            f'× <span class="eq-z">({item["z"]:+.2f})</span>'
+            "</span>"
+        )
+
+    return f"""
+      <div class="model-eq-shell">
+        <div class="model-eq-top">
+          <div>
+            <div class="model-eq-kicker">Inside the prediction</div>
+            <div class="model-eq-team">
+              {html_lib.escape(team)} · {html_lib.escape(season_display)}
+              {html_lib.escape(split_label.lower())} season
+            </div>
+          </div>
+          <div class="model-eq-output">
+            <span>Predicted win rate</span>
+            <strong>{prediction:.2%}</strong>
+          </div>
+        </div>
+
+        <div class="model-eq-chips">
+          <span class="model-eq-chip">X 30 × 9</span>
+          <span class="model-eq-chip">β 9 × 1</span>
+          <span class="model-eq-chip">8 standardized features</span>
+        </div>
+
+        <div class="model-eq-formula">
+          <div class="eq-line">
+            <span class="eq-coef">ŷ</span> =
+            <span class="eq-coef">{INTERCEPT_BETA:.4f}</span>
+            {' '.join(terms[:4])}
+          </div>
+          <div class="eq-line eq-indent">
+            {' '.join(terms[4:])}
+            = <span class="eq-result">{prediction:.4f}</span>
+          </div>
+        </div>
+
+        <div class="model-eq-bottom">
+          <span>Baseline <b>{INTERCEPT_BETA * 100:.2f}%</b></span>
+          <span class="lift">Feature lift <b>{lift * 100:+.2f} pp</b></span>
+        </div>
+      </div>
+    """
+
+
+def model_chart_header_html() -> str:
+    return """
+      <div class="model-chart-head">
+        <div>
+          <div class="model-chart-kicker">Feature contributions</div>
+          <div class="model-chart-title">What moves this forecast?</div>
+        </div>
+        <div class="model-legend">
+          <span><i class="pos"></i>raises win rate</span>
+          <span><i class="neg"></i>lowers win rate</span>
+        </div>
+      </div>
+    """
+
+
+def model_note_html() -> str:
+    return """
+      <div class="model-note">
+        Contribution = βⱼ × zⱼ. Hover a bar to see the raw stat, z-score
+        and coefficient. z-scores use the 2024–25 training mean and standard
+        deviation.
+      </div>
+    """
+
+
+def build_contribution_chart(selected):
+    components, _ = model_components(selected)
+    ordered = list(reversed(components))
+    labels = [item["feature"]["label"] for item in ordered]
+    values = [item["contribution"] * 100 for item in ordered]
+    texts = [f"{value:+.2f} pp" for value in values]
+    colors = ["#0E9F6E" if value >= 0 else "#E07A15" for value in values]
+    customdata = [
+        [
+            item["raw"],
+            f"{item['z']:+.2f}",
+            f"{item['beta']:+.4f}",
+        ]
+        for item in ordered
+    ]
+    max_abs = max((abs(value) for value in values), default=1.0)
+    x_limit = max(2.5, max_abs * 1.35)
+
+    fig = go.Figure(
+        go.Bar(
+            x=values,
+            y=labels,
+            orientation="h",
+            text=texts,
+            textposition="outside",
+            cliponaxis=False,
+            textfont=dict(
+                family="Segoe UI, Arial, sans-serif",
+                size=10,
+                color="#40536B",
+            ),
+            marker=dict(
+                color=colors,
+                line=dict(color="#FFFFFF", width=1.2),
+            ),
+            customdata=customdata,
+            hovertemplate=(
+                "<b>%{y}</b><br>"
+                "Raw: %{customdata[0]}<br>"
+                "z: %{customdata[1]}<br>"
+                "β: %{customdata[2]}<br>"
+                "Contribution: %{x:+.2f} pp"
+                "<extra></extra>"
+            ),
+            showlegend=False,
+        )
+    )
+    fig.update_layout(
+        height=340,
+        margin=dict(l=78, r=58, t=8, b=44),
+        paper_bgcolor="rgba(0, 0, 0, 0)",
+        plot_bgcolor="rgba(0, 0, 0, 0)",
+        bargap=0.34,
+        font=dict(family="Segoe UI, Arial, sans-serif", color="#52657D", size=12),
+        hoverlabel=dict(
+            bgcolor="#0B1B33",
+            bordercolor="#0B1B33",
+            font=dict(color="#FFFFFF", family="Segoe UI, Arial, sans-serif"),
+        ),
+        xaxis=dict(
+            title="Contribution to predicted win rate (percentage points)",
+            range=[-x_limit, x_limit],
+            zeroline=True,
+            zerolinecolor="#B0BFD1",
+            zerolinewidth=1.5,
+            gridcolor="rgba(205, 219, 236, 0.38)",
+            tickfont=dict(size=11, color="#72839A"),
+            title_font=dict(size=11, color="#72839A"),
+            fixedrange=True,
+        ),
+        yaxis=dict(
+            automargin=True,
+            tickfont=dict(size=12, color="#40536B"),
+            fixedrange=True,
+        ),
+    )
+    return fig
 
 
 def build_league_chart(league: pd.DataFrame, selected_team: str):
@@ -1117,13 +1624,20 @@ def build_league_chart(league: pd.DataFrame, selected_team: str):
         [chart_df["Actual Win Rate"], chart_df["Predicted Win Rate"]],
         ignore_index=True,
     )
-    low = max(0.0, math.floor((float(values.min()) - 0.04) * 20) / 20)
-    high = min(1.0, math.ceil((float(values.max()) + 0.04) * 20) / 20)
+    data_span = float(values.max() - values.min())
+    tick_step = 0.05 if data_span <= 0.35 else 0.10
+    low = max(
+        0.0,
+        math.floor((float(values.min()) - 0.04) / tick_step) * tick_step,
+    )
+    high = min(
+        1.0,
+        math.ceil((float(values.max()) + 0.04) / tick_step) * tick_step,
+    )
     if high - low < 0.15:
         center = (low + high) / 2
-        low = max(0.0, center - 0.075)
-        high = min(1.0, center + 0.075)
-    tick_step = 0.05 if high - low <= 0.35 else 0.10
+        low = max(0.0, math.floor((center - 0.075) / tick_step) * tick_step)
+        high = min(1.0, math.ceil((center + 0.075) / tick_step) * tick_step)
     tick_count = int(round((high - low) / tick_step))
     # The first x tick would sit under the y-axis corner label when both axes
     # use the same range, so leave that corner to the y-axis.
@@ -1300,7 +1814,7 @@ def handle_league_click():
         return
 
     clicked_team = customdata[0]
-    if clicked_team in set(df["Team"]):
+    if clicked_team in set(all_data["Team"]):
         st.session_state["team_selector"] = clicked_team
 
 
@@ -1816,7 +2330,9 @@ def build_comparison_html(selected, team: str, season: str) -> str:
     predicted_pct = float(selected["Predicted Win Rate"]) * 100
     error_pct = abs(actual_pct - predicted_pct)
     bias = float(selected["Prediction Bias"])
+    split_label = str(selected["Split"])
     season_display = season.replace("-", "–")
+    season_description = f"{season_display} {split_label.lower()} season"
 
     if abs(bias) < 0.00005:
         direction = "Exact match"
@@ -1829,15 +2345,15 @@ def build_comparison_html(selected, team: str, season: str) -> str:
         detail_direction = "underpredicted by"
 
     if abs(bias) < 0.00005:
-        detail = f"{team} · {season_display} season · exact match"
+        detail = f"{team} · {season_description} · exact match"
     else:
         detail = (
-            f"{team} · {season_display} season · "
+            f"{team} · {season_description} · "
             f"{detail_direction} {error_pct:.1f} pp"
         )
 
     replacements = {
-        "__DATA_BADGE__": html_lib.escape(DATA_BADGE),
+        "__DATA_BADGE__": html_lib.escape(f"{split_label} results"),
         "__ACTUAL_PCT__": f"{actual_pct:.1f}",
         "__PREDICTED_PCT__": f"{predicted_pct:.1f}",
         "__ACTUAL_TARGET__": f"{actual_pct:.4f}",
@@ -1876,25 +2392,41 @@ st.html(
     )
 )
 
+if "final_model_defaults_applied" not in st.session_state:
+    st.session_state["final_model_defaults_applied"] = True
+    st.session_state["team_selector"] = DEFAULT_TEAM
+    st.session_state["season_selector"] = "2025-26"
+
 with st.container(key="control-panel"):
     team_column, season_column = st.columns([1.35, 0.8], gap="large")
     with team_column:
         team = st.selectbox(
             "Select a Team",
-            df["Team"].tolist(),
+            TEAM_OPTIONS,
             key="team_selector",
         )
     with season_column:
         season = st.selectbox(
             "Select Season",
             SEASONS,
+            format_func=lambda value: (
+                f"{value.replace('-', '–')} · {SEASON_SPLIT.get(value, '')}"
+            ),
             key="season_selector",
         )
 
-selected = df.loc[df["Team"] == team].iloc[0]
-selected_rank = int(
-    ranked_df.index[ranked_df["Team"] == team][0] + 1
+season_df = all_data.loc[all_data["Season"] == season].copy()
+season_ranked = (
+    season_df.sort_values(
+        ["Predicted Win Rate", "Team"], ascending=[False, True]
+    )
+    .reset_index(drop=True)
 )
+selected = season_df.loc[season_df["Team"] == team].iloc[0]
+selected_rank = int(
+    season_ranked.index[season_ranked["Team"] == team][0] + 1
+)
+split_label = str(selected["Split"])
 
 st.html(team_banner(team, season, selected, selected_rank))
 
@@ -1916,15 +2448,42 @@ with st.container(key="compare-panel"):
 st.html(
     section_header(
         "03",
-        "League Comparison",
-        "Each dot is a team: above the diagonal is an overprediction, below is an underprediction. Click any dot to focus that team.",
+        "Inside the Model",
+        "The dot product behind the forecast: each standardized feature contributes βⱼ × zⱼ to the predicted win rate.",
     )
 )
 
-with st.container(key="league-panel"):
-    st.html(league_stats_html(df))
+with st.container(key="model-panel"):
+    st.html(model_formula_html(selected, team, season))
+    st.html(model_chart_header_html())
     st.plotly_chart(
-        build_league_chart(df, team),
+        build_contribution_chart(selected),
+        width="stretch",
+        theme=None,
+        config={"displayModeBar": False, "displaylogo": False},
+        key="model_chart",
+    )
+    st.html(model_note_html())
+
+if split_label == "Test":
+    league_subtitle = (
+        "Out-of-sample results for 2025–26 (30 teams). Each dot is a team: "
+        "above the diagonal is an overprediction, below is an underprediction. "
+        "Click any dot to focus that team."
+    )
+else:
+    league_subtitle = (
+        "In-sample fit for 2024–25 (30 teams). Each dot is a team: above the "
+        "diagonal is an overprediction, below is an underprediction. Click any "
+        "dot to focus that team."
+    )
+
+st.html(section_header("04", "League Comparison", league_subtitle))
+
+with st.container(key="league-panel"):
+    st.html(league_stats_html(season_df))
+    st.plotly_chart(
+        build_league_chart(season_df, team),
         width="stretch",
         theme=None,
         config={"displayModeBar": False, "displaylogo": False},
@@ -1935,20 +2494,20 @@ with st.container(key="league-panel"):
 
 st.html(
     section_header(
-        "04",
+        "05",
         "Prediction vs Actual Ranking",
         "Teams ordered by predicted win rate, with the actual result and model error alongside.",
     )
 )
 
 with st.container(key="ranking-panel"):
-    st.html(ranking_html(df, team))
+    st.html(ranking_html(season_df, team))
 
 st.html(
     """
     <div class="page-footer">
       <span>Linear Algebra Final Project · Matrix-Based Basketball Analytics</span>
-      <span>Illustrative data · Built with Streamlit</span>
+      <span>2024–25 training · 2025–26 test · Built with Streamlit</span>
     </div>
     """
 )
