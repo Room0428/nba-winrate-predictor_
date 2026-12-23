@@ -27,6 +27,34 @@ SEASONS = ["2025-26", "2024-25"]
 SEASON_SPLIT = {"2024-25": "Training", "2025-26": "Test"}
 DEFAULT_TEAM = "Boston Celtics"
 
+# D's 2025-26 error analysis: the three largest misses and useful context from
+# the accompanying notes. The context is deliberately framed as a starting
+# point for review, not as an established cause.
+SCORE_MARGIN_BASELINE_MAE = 3.14
+ERROR_CASE_NOTES = {
+    "New Orleans Pelicans": {
+        "record": "26–56",
+        "context": (
+            "The Pelicans lost 13 of 19 games decided by five points or "
+            "fewer. Dejounte Murray played only 14 games."
+        ),
+    },
+    "Indiana Pacers": {
+        "record": "19–63",
+        "context": (
+            "Indiana won only 2 of 17 games decided by 6–10 points. Tyrese "
+            "Haliburton missed the entire season."
+        ),
+    },
+    "Dallas Mavericks": {
+        "record": "26–56",
+        "context": (
+            "Dallas won only 5 of 31 games decided by 11 or more points. "
+            "Kyrie Irving missed the season; Anthony Davis was traded."
+        ),
+    },
+}
+
 # These are the final fitted coefficients from C's Java least-squares model.
 # Each feature's contribution to a prediction is beta * z, where z is the
 # standardized feature value. Keeping the feature order here mirrors X.
@@ -280,7 +308,8 @@ GLOBAL_CSS = r"""
   .st-key-compare-panel,
   .st-key-model-panel,
   .st-key-league-panel,
-  .st-key-ranking-panel {
+  .st-key-ranking-panel,
+  .st-key-misses-panel {
     border: 1px solid var(--line) !important;
     border-radius: 26px !important;
     background: rgba(255, 255, 255, 0.94) !important;
@@ -292,6 +321,7 @@ GLOBAL_CSS = r"""
   .st-key-model-panel { padding: 1.05rem 1.2rem 0.8rem !important; }
   .st-key-league-panel { padding-bottom: 0.65rem !important; }
   .st-key-ranking-panel { padding-top: 1.05rem !important; }
+  .st-key-misses-panel { padding: 1.05rem 1.2rem 0.9rem !important; }
 
   /* ---------- Selectboxes ---------- */
   [data-testid="stSelectbox"] { margin-bottom: 0 !important; }
@@ -1064,6 +1094,170 @@ GLOBAL_CSS = r"""
     font-weight: 600;
   }
 
+  /* ---------- Biggest misses ---------- */
+  .misses-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .miss-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 11px 14px;
+    border: 1px solid var(--line-soft);
+    border-radius: 14px;
+    background: #F8FAFD;
+  }
+
+  .miss-stat span {
+    color: #8797AA;
+    font-size: 0.62rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .miss-stat strong {
+    color: var(--ink);
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-size: 1.2rem;
+    font-weight: 800;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .miss-stat em {
+    color: #8999AC;
+    font-size: 0.67rem;
+    font-style: normal;
+    font-weight: 600;
+  }
+
+  .misses-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 11px;
+  }
+
+  .miss-card {
+    position: relative;
+    overflow: hidden;
+    padding: 15px 14px 12px;
+    border: 1px solid var(--line-soft);
+    border-radius: 18px;
+    background: #FBFCFE;
+  }
+
+  .miss-card::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 4px;
+    background: linear-gradient(90deg, var(--team-a), var(--team-b));
+    opacity: 0.9;
+  }
+
+  .miss-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 9px;
+  }
+
+  .miss-team {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .miss-team .mini-mark {
+    flex: 0 0 auto;
+    width: 34px;
+    height: 34px;
+    font-size: 0.58rem;
+  }
+
+  .miss-name-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .miss-name {
+    color: #1A2F4A;
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-size: 0.85rem;
+    font-weight: 700;
+    line-height: 1.2;
+  }
+
+  .miss-record {
+    color: #8394A9;
+    font-size: 0.61rem;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .miss-error {
+    flex: 0 0 auto;
+    text-align: right;
+  }
+
+  .miss-error strong {
+    display: block;
+    color: #C46A0C;
+    font-family: "Bahnschrift", "Segoe UI", sans-serif;
+    font-size: 0.94rem;
+    font-weight: 800;
+    line-height: 1.1;
+    white-space: nowrap;
+  }
+
+  .miss-error span {
+    display: block;
+    margin-top: 3px;
+    color: #A07B51;
+    font-size: 0.55rem;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+  }
+
+  .miss-body {
+    margin: 11px 0 0;
+    color: #52657D;
+    font-size: 0.76rem;
+    font-weight: 500;
+    line-height: 1.55;
+  }
+
+  .miss-foot {
+    margin-top: 11px;
+    color: #9AA9BA;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.035em;
+    line-height: 1.4;
+    text-transform: uppercase;
+  }
+
+  .misses-note {
+    margin: 11px 2px 0;
+    color: #8C9CAF;
+    font-size: 0.67rem;
+    font-weight: 600;
+    line-height: 1.5;
+  }
+
   /* ---------- Footer ---------- */
   .page-footer {
     display: flex;
@@ -1087,6 +1281,7 @@ GLOBAL_CSS = r"""
     .chip-a { top: 18px; right: 0; }
     .chip-b { bottom: 14px; left: 0; }
     .league-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .misses-grid { grid-template-columns: 1fr; }
   }
 
   @media (max-width: 760px) {
@@ -1114,7 +1309,8 @@ GLOBAL_CSS = r"""
     .st-key-compare-panel,
     .st-key-model-panel,
     .st-key-league-panel,
-    .st-key-ranking-panel {
+    .st-key-ranking-panel,
+    .st-key-misses-panel {
       border-radius: 22px !important;
       padding: 1rem 0.95rem !important;
     }
@@ -1170,6 +1366,13 @@ GLOBAL_CSS = r"""
       font-size: 0.66rem;
     }
     .rank-table td.num { font-size: 0.86rem; }
+
+    .misses-summary { gap: 8px; }
+    .miss-stat { padding: 10px 11px; }
+    .miss-stat strong { font-size: 1.05rem; }
+    .miss-card { padding: 14px 12px 11px; }
+    .miss-team .mini-mark { width: 32px; height: 32px; font-size: 0.55rem; }
+    .miss-name { font-size: 0.81rem; }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -1420,6 +1623,75 @@ def ranking_html(league: pd.DataFrame, selected_team: str) -> str:
         Showing all 30 teams — scroll the table to see more. Teams are ordered
         by predicted win rate. Error is |Predicted − Actual|; ↓ means the model
         underpredicted and ↑ means it overpredicted.
+      </p>
+    """
+
+
+def biggest_misses_html(league: pd.DataFrame) -> str:
+    """D's three largest 2025-26 misses, with cautious context notes."""
+    top_errors = league.nlargest(3, "Prediction Error")
+    within_five = int((league["Prediction Error"] <= 0.05).sum())
+    mae = float(league["Prediction Error"].mean())
+    cards = []
+
+    for _, row in top_errors.iterrows():
+        team = row["Team"]
+        meta = team_meta(team)
+        note = ERROR_CASE_NOTES.get(team, {})
+        actual = float(row["Actual Win Rate"])
+        predicted = float(row["Predicted Win Rate"])
+        bias = float(row["Prediction Bias"])
+        direction = "overpredicted" if bias >= 0 else "underpredicted"
+
+        cards.append(
+            f"""
+              <article class="miss-card" style="--team-a:{meta['c1']}; --team-b:{meta['c2']};">
+                <div class="miss-head">
+                  <div class="miss-team">
+                    <span class="mini-mark" aria-hidden="true">{html_lib.escape(meta['abbr'])}</span>
+                    <div class="miss-name-wrap">
+                      <strong class="miss-name">{html_lib.escape(team)}</strong>
+                      <span class="miss-record">
+                        {html_lib.escape(note.get('record', '—'))} ·
+                        actual {actual * 100:.1f}% ·
+                        predicted {predicted * 100:.1f}%
+                      </span>
+                    </div>
+                  </div>
+                  <div class="miss-error">
+                    <strong>{bias * 100:+.2f} pp</strong>
+                    <span>{direction}</span>
+                  </div>
+                </div>
+                <p class="miss-body">
+                  {html_lib.escape(note.get('context', 'One of the largest absolute errors in this season.'))}
+                </p>
+                <div class="miss-foot">Possible context · not a proven cause</div>
+              </article>
+            """
+        )
+
+    return f"""
+      <div class="misses-summary">
+        <div class="miss-stat">
+          <span>Teams within 5 percentage points</span>
+          <strong>{within_five} / {len(league)}</strong>
+        </div>
+        <div class="miss-stat">
+          <span>Average absolute error</span>
+          <strong>{mae * 100:.2f} pp <em>≈ {mae * 82:.2f} wins</em></strong>
+        </div>
+      </div>
+
+      <div class="misses-grid">
+        {''.join(cards)}
+      </div>
+
+      <p class="misses-note">
+        Context notes are from member D's error analysis and point to games
+        and roster changes worth reviewing, not proven causes. A baseline
+        using season points scored and allowed has a higher MAE
+        ({SCORE_MARGIN_BASELINE_MAE:.2f} pp vs {mae * 100:.2f} pp).
       </p>
     """
 
@@ -2502,6 +2774,17 @@ st.html(
 
 with st.container(key="ranking-panel"):
     st.html(ranking_html(season_df, team))
+
+if split_label == "Test":
+    st.html(
+        section_header(
+            "06",
+            "The Biggest Misses",
+            "Three overpredictions stand out in the 2025–26 test season. They are useful starting points for review, not proof of cause.",
+        )
+    )
+    with st.container(key="misses-panel"):
+        st.html(biggest_misses_html(season_df))
 
 st.html(
     """
